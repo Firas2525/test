@@ -120,6 +120,19 @@ test("private API routes forward requests and responses to the configured provid
       mode: "upstream"
     });
 
+    const login = await fetch(`http://127.0.0.1:${proxy.address().port}/api/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "caller-agent", password: "caller-password" })
+    });
+    assert.equal(login.status, 202);
+    assert.deepEqual(upstreamRequest, {
+      method: "POST",
+      url: "/provider-root/global/api/UserApi/signIn",
+      authorization: undefined,
+      body: { username: "caller-agent", password: "caller-password" }
+    });
+
     const response = await fetch(`http://127.0.0.1:${proxy.address().port}/api/players`, {
       method: "POST",
       headers: {
@@ -136,6 +149,20 @@ test("private API routes forward requests and responses to the configured provid
       authorization: "Bearer provider-token",
       body: { player: { login: "wrapped-player" } }
     });
+
+    const legacyResponse = await fetch(
+      `http://127.0.0.1:${proxy.address().port}/global/api/UserApi/getPlayerBalanceById`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer provider-token"
+        },
+        body: JSON.stringify({ playerId: "provider-player" })
+      }
+    );
+    assert.equal(legacyResponse.status, 202);
+    assert.equal(upstreamRequest.url, "/provider-root/global/api/UserApi/getPlayerBalanceById");
   } finally {
     await Promise.all([proxy, upstream].map(instance => new Promise((resolve, reject) => {
       instance.close(error => error ? reject(error) : resolve());

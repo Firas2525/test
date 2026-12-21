@@ -18,14 +18,16 @@ const API_ROUTES = new Map([
   ["/api/players/deposit", "depositToPlayer"],
   ["/api/players/withdraw", "withdrawFromPlayer"]
 ]);
+const API_ACTIONS = new Set(API_ROUTES.values());
 
-function jsonResponse(response, statusCode, payload) {
-  response.writeHead(statusCode, {
+function jsonResponse(response, statusCode, payload, mock = true) {
+  const headers = {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "x-test-backend": "mock"
-  });
-  response.end(JSON.stringify({ mock: true, ...payload }));
+    "cache-control": "no-store"
+  };
+  if (mock) headers["x-test-backend"] = "mock";
+  response.writeHead(statusCode, headers);
+  response.end(JSON.stringify(mock ? { mock: true, ...payload } : payload));
 }
 
 function readJson(request) {
@@ -81,7 +83,7 @@ async function proxyToUpstream(request, response, upstreamBaseUrl, action, body)
     const timedOut = error.name === "TimeoutError";
     jsonResponse(response, timedOut ? 504 : 502, {
       error: timedOut ? "Upstream API timed out" : "Unable to reach upstream API"
-    });
+    }, false);
   }
 }
 
@@ -125,7 +127,11 @@ function createServer(options = {}) {
     }
 
     const facadePath = request.url.split("?")[0];
-    const facadeAction = API_ROUTES.get(facadePath);
+    const privateAction = API_ROUTES.get(facadePath);
+    const legacyAction = request.method === "POST" && request.url.startsWith(API_PREFIX)
+      ? request.url.slice(API_PREFIX.length).split("?")[0]
+      : null;
+    const facadeAction = privateAction || (API_ACTIONS.has(legacyAction) ? legacyAction : null);
     let body;
     let facadeBodyRead = false;
     if (facadeAction) {
@@ -148,7 +154,7 @@ function createServer(options = {}) {
         await proxyToUpstream(request, response, upstreamBaseUrl, facadeAction, body);
         return;
       }
-      request.url = `${API_PREFIX}${facadeAction}`;
+      if (privateAction) request.url = `${API_PREFIX}${facadeAction}`;
     }
 
     if (request.method !== "POST" || !request.url.startsWith(API_PREFIX)) {
