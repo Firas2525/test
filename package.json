@@ -1,0 +1,13 @@
+{
+  "name": "ichancy-local-test-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private API facade for an external player service, with a local mock mode.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
