@@ -7,6 +7,7 @@ provider. It does not store data or require a database.
 
 ```powershell
 $env:UPSTREAM_API_BASE_URL = "https://agents.ichancy.com"
+$env:UPSTREAM_PROXY_URL = "http://USERNAME:PASSWORD@PROXY_HOST:PROXY_PORT"
 $env:HOST = "0.0.0.0"
 node server.js
 ```
@@ -16,6 +17,10 @@ On Render, add these values as environment variables. Render supplies
 provider's base URL; the service appends `/global/api/UserApi/` and the mapped
 provider operation to it. When `UPSTREAM_API_BASE_URL` is unset, the in-memory
 mock API is used instead.
+`UPSTREAM_PROXY_URL` is optional and routes provider requests through an HTTP
+or HTTPS proxy. Encode special characters in the proxy username and password
+as URL-encoded values, and set them only as environment variables (for example
+in Render settings), never in source control. SOCKS5 URLs are not supported.
 
 ## Private endpoints
 

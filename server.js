@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const { randomBytes, randomUUID } = require("node:crypto");
+const { ProxyAgent } = require("undici");
 
 const API_PREFIX = "/global/api/UserApi/";
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -59,7 +60,7 @@ function readJson(request) {
   });
 }
 
-async function proxyToUpstream(request, response, upstreamBaseUrl, action, body) {
+async function proxyToUpstream(request, response, upstreamBaseUrl, action, body, dispatcher) {
   const upstreamUrl = new URL(`${API_PREFIX.slice(1)}${action}`, upstreamBaseUrl);
   const headers = { "content-type": "application/json" };
   if (request.headers.authorization) {
@@ -71,6 +72,7 @@ async function proxyToUpstream(request, response, upstreamBaseUrl, action, body)
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      ...(dispatcher ? { dispatcher } : {}),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
     });
     const responseBody = await upstreamResponse.arrayBuffer();
@@ -92,6 +94,15 @@ function createServer(options = {}) {
   const password = options.password || process.env.TEST_AGENT_PASSWORD || "local-test-password";
   const configuredUpstream = options.upstreamBaseUrl || process.env.UPSTREAM_API_BASE_URL;
   const upstreamBaseUrl = configuredUpstream ? new URL(configuredUpstream) : null;
+  const configuredProxy = options.upstreamProxyUrl || process.env.UPSTREAM_PROXY_URL;
+  let upstreamDispatcher;
+  if (configuredProxy) {
+    const proxyUrl = new URL(configuredProxy);
+    if (proxyUrl.protocol !== "http:" && proxyUrl.protocol !== "https:") {
+      throw new Error("UPSTREAM_PROXY_URL must use http:// or https://");
+    }
+    upstreamDispatcher = new ProxyAgent(proxyUrl);
+  }
   if (upstreamBaseUrl && !upstreamBaseUrl.pathname.endsWith("/")) {
     upstreamBaseUrl.pathname += "/";
   }
@@ -151,7 +162,14 @@ function createServer(options = {}) {
       }
 
       if (upstreamBaseUrl) {
-        await proxyToUpstream(request, response, upstreamBaseUrl, facadeAction, body);
+        await proxyToUpstream(
+          request,
+          response,
+          upstreamBaseUrl,
+          facadeAction,
+          body,
+          upstreamDispatcher
+        );
         return;
       }
       if (privateAction) request.url = `${API_PREFIX}${facadeAction}`;
@@ -314,6 +332,12 @@ function createServer(options = {}) {
 
     jsonResponse(response, 404, { error: "Unknown mock API endpoint" });
   });
+
+  if (upstreamDispatcher) {
+    server.on("close", () => {
+      upstreamDispatcher.close();
+    });
+  }
 
   return server;
 }

@@ -3,6 +3,7 @@
 const { after, before, test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
+const net = require("node:net");
 const { createServer } = require("./server");
 
 let server;
@@ -164,6 +165,74 @@ test("private API routes forward requests and responses to the configured provid
     assert.equal(legacyResponse.status, 202);
     assert.equal(upstreamRequest.url, "/provider-root/global/api/UserApi/getPlayerBalanceById");
   } finally {
+    await Promise.all([proxy, upstream].map(instance => new Promise((resolve, reject) => {
+      instance.close(error => error ? reject(error) : resolve());
+    })));
+  }
+});
+
+test("configured HTTP proxy carries provider requests", async () => {
+  let upstreamRequest;
+  const upstream = http.createServer((request, response) => {
+    let data = "";
+    request.on("data", chunk => { data += chunk; });
+    request.on("end", () => {
+      upstreamRequest = {
+        url: request.url,
+        body: JSON.parse(data)
+      };
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ routed: true }));
+    });
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+
+  const proxyConnections = [];
+  let proxyAuthorization;
+  const proxy = http.createServer();
+  proxy.on("connect", (request, clientSocket, head) => {
+    proxyConnections.push(request.url);
+    proxyAuthorization = request.headers["proxy-authorization"];
+    const separator = request.url.lastIndexOf(":");
+    const hostname = request.url.slice(0, separator);
+    const port = Number(request.url.slice(separator + 1));
+    const upstreamSocket = net.connect(port, hostname, () => {
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstreamSocket.write(head);
+      clientSocket.pipe(upstreamSocket);
+      upstreamSocket.pipe(clientSocket);
+    });
+    upstreamSocket.on("error", () => clientSocket.destroy());
+  });
+  await new Promise(resolve => proxy.listen(0, "127.0.0.1", resolve));
+
+  const facade = createServer({
+    upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/`,
+    upstreamProxyUrl: `http://test-user:test%3Ap%40ss@127.0.0.1:${proxy.address().port}`
+  });
+  await new Promise(resolve => facade.listen(0, "127.0.0.1", resolve));
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${facade.address().port}/api/players`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ player: { login: "proxied-player" } })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { routed: true });
+    assert.deepEqual(upstreamRequest, {
+      url: "/global/api/UserApi/registerPlayer",
+      body: { player: { login: "proxied-player" } }
+    });
+    assert.deepEqual(proxyConnections, [`127.0.0.1:${upstream.address().port}`]);
+    assert.equal(
+      proxyAuthorization,
+      `Basic ${Buffer.from("test-user:test:p@ss").toString("base64")}`
+    );
+  } finally {
+    await new Promise((resolve, reject) => {
+      facade.close(error => error ? reject(error) : resolve());
+    });
     await Promise.all([proxy, upstream].map(instance => new Promise((resolve, reject) => {
       instance.close(error => error ? reject(error) : resolve());
     })));
