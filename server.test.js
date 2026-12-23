@@ -308,3 +308,61 @@ test("proxy connection failures return 502 without reaching the provider", async
     })));
   }
 });
+
+test("provider 403 responses pass through and log safe request details", async () => {
+  let upstreamBody;
+  const upstream = http.createServer((request, response) => {
+    let data = "";
+    request.on("data", chunk => { data += chunk; });
+    request.on("end", () => {
+      upstreamBody = JSON.parse(data);
+      response.writeHead(403, {
+        "content-type": "application/json",
+        "x-request-id": "provider-request-123"
+      });
+      response.end(JSON.stringify({ error: "Access denied" }));
+    });
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+
+  const facade = createServer({
+    upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/`
+  });
+  await new Promise(resolve => facade.listen(0, "127.0.0.1", resolve));
+
+  const loggedErrors = [];
+  const originalConsoleError = console.error;
+  try {
+    console.error = (...args) => loggedErrors.push(args);
+    const response = await fetch(`http://127.0.0.1:${facade.address().port}/api/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "test-user", password: "test-password" })
+    });
+
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: "Access denied" });
+    assert.deepEqual(upstreamBody, {
+      username: "test-user",
+      password: "test-password"
+    });
+    assert.equal(loggedErrors.length, 1);
+    assert.equal(loggedErrors[0][0], "Upstream returned an error response");
+    assert.deepEqual(loggedErrors[0][1], {
+      upstreamHost: `127.0.0.1:${upstream.address().port}`,
+      proxy: "direct",
+      statusCode: 403,
+      contentType: "application/json",
+      requestId: "provider-request-123"
+    });
+    assert.ok(!JSON.stringify(loggedErrors[0]).includes("test-password"));
+  } finally {
+    console.error = originalConsoleError;
+    await new Promise((resolve, reject) => {
+      facade.close(error => error ? reject(error) : resolve());
+    });
+    await new Promise((resolve, reject) => {
+      upstream.close(error => error ? reject(error) : resolve());
+    });
+  }
+});

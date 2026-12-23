@@ -88,6 +88,17 @@ async function proxyToUpstream(
       ...(dispatcher ? { dispatcher } : {}),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
     });
+    if (!upstreamResponse.ok) {
+      console.error("Upstream returned an error response", {
+        upstreamHost: upstreamUrl.host,
+        proxy: proxyEndpoint || "direct",
+        statusCode: upstreamResponse.status,
+        contentType: upstreamResponse.headers.get("content-type"),
+        requestId: upstreamResponse.headers.get("x-request-id") ||
+          upstreamResponse.headers.get("request-id") ||
+          upstreamResponse.headers.get("cf-ray")
+      });
+    }
     const responseBody = await upstreamResponse.arrayBuffer();
     response.writeHead(upstreamResponse.status, {
       "content-type": upstreamResponse.headers.get("content-type") || "application/json",
