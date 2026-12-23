@@ -206,10 +206,26 @@ test("configured HTTP proxy carries provider requests", async () => {
   });
   await new Promise(resolve => proxy.listen(0, "127.0.0.1", resolve));
 
-  const facade = createServer({
-    upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/`,
-    upstreamProxyUrl: `http://test-user:test%3Ap%40ss@127.0.0.1:${proxy.address().port}`
-  });
+  let facade;
+  const previousUpstreamBaseUrl = process.env.UPSTREAM_API_BASE_URL;
+  const previousProxyUrl = process.env.UPSTREAM_PROXY_URL;
+  try {
+    process.env.UPSTREAM_API_BASE_URL = `http://127.0.0.1:${upstream.address().port}/`;
+    process.env.UPSTREAM_PROXY_URL =
+      `http://test-user:test%3Ap%40ss@127.0.0.1:${proxy.address().port}`;
+    facade = createServer();
+  } finally {
+    if (previousUpstreamBaseUrl === undefined) {
+      delete process.env.UPSTREAM_API_BASE_URL;
+    } else {
+      process.env.UPSTREAM_API_BASE_URL = previousUpstreamBaseUrl;
+    }
+    if (previousProxyUrl === undefined) {
+      delete process.env.UPSTREAM_PROXY_URL;
+    } else {
+      process.env.UPSTREAM_PROXY_URL = previousProxyUrl;
+    }
+  }
   await new Promise(resolve => facade.listen(0, "127.0.0.1", resolve));
 
   try {
@@ -229,6 +245,51 @@ test("configured HTTP proxy carries provider requests", async () => {
       proxyAuthorization,
       `Basic ${Buffer.from("test-user:test:p@ss").toString("base64")}`
     );
+  } finally {
+    await new Promise((resolve, reject) => {
+      facade.close(error => error ? reject(error) : resolve());
+    });
+    await Promise.all([proxy, upstream].map(instance => new Promise((resolve, reject) => {
+      instance.close(error => error ? reject(error) : resolve());
+    })));
+  }
+});
+
+test("proxy connection failures return 502 without reaching the provider", async () => {
+  let upstreamRequests = 0;
+  const upstream = http.createServer((request, response) => {
+    upstreamRequests += 1;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ provider: true }));
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+
+  let proxyConnections = 0;
+  const proxy = http.createServer();
+  proxy.on("connect", (request, socket) => {
+    proxyConnections += 1;
+    socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+  });
+  await new Promise(resolve => proxy.listen(0, "127.0.0.1", resolve));
+
+  const facade = createServer({
+    upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/`,
+    upstreamProxyUrl: `http://test-user:wrong-password@127.0.0.1:${proxy.address().port}`
+  });
+  await new Promise(resolve => facade.listen(0, "127.0.0.1", resolve));
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${facade.address().port}/api/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "test", password: "1111" })
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "Unable to reach upstream API"
+    });
+    assert.equal(proxyConnections, 1);
+    assert.equal(upstreamRequests, 0);
   } finally {
     await new Promise((resolve, reject) => {
       facade.close(error => error ? reject(error) : resolve());
