@@ -2,7 +2,7 @@
 
 const http = require("node:http");
 const { randomBytes, randomUUID } = require("node:crypto");
-const { ProxyAgent } = require("undici");
+const { ProxyAgent, fetch } = require("undici");
 
 const API_PREFIX = "/global/api/UserApi/";
 const MAX_BODY_BYTES = 1024 * 1024;
