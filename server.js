@@ -83,6 +83,10 @@ async function proxyToUpstream(request, response, upstreamBaseUrl, action, body,
     response.end(Buffer.from(responseBody));
   } catch (error) {
     const timedOut = error.name === "TimeoutError";
+    console.error("Upstream API request failed", {
+      name: error.name,
+      code: error.cause && error.cause.code || error.code
+    });
     jsonResponse(response, timedOut ? 504 : 502, {
       error: timedOut ? "Upstream API timed out" : "Unable to reach upstream API"
     }, false);
@@ -351,8 +355,15 @@ if (require.main === module) {
     process.exitCode = 1;
   } else {
     createServer().listen(port, host, () => {
-      console.log(`Local mock backend listening at http://${host}:${port}`);
-      console.log("This service does not connect to iChancy and uses TEST currency only.");
+      if (process.env.UPSTREAM_API_BASE_URL) {
+        console.log(`API facade listening at http://${host}:${port}`);
+        console.log(process.env.UPSTREAM_PROXY_URL
+          ? "Using the configured outbound HTTP proxy."
+          : "Connecting to the configured provider directly.");
+      } else {
+        console.log(`Local mock backend listening at http://${host}:${port}`);
+        console.log("This service does not connect to iChancy and uses TEST currency only.");
+      }
     });
   }
 }
