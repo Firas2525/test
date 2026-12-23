@@ -31,6 +31,11 @@ function jsonResponse(response, statusCode, payload, mock = true) {
   response.end(JSON.stringify(mock ? { mock: true, ...payload } : payload));
 }
 
+function diagnosticMessage(error) {
+  const message = error && typeof error.message === "string" ? error.message : String(error);
+  return message.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[credentials-redacted]@");
+}
+
 function readJson(request) {
   return new Promise((resolve, reject) => {
     let data = "";
@@ -60,7 +65,15 @@ function readJson(request) {
   });
 }
 
-async function proxyToUpstream(request, response, upstreamBaseUrl, action, body, dispatcher) {
+async function proxyToUpstream(
+  request,
+  response,
+  upstreamBaseUrl,
+  action,
+  body,
+  dispatcher,
+  proxyEndpoint
+) {
   const upstreamUrl = new URL(`${API_PREFIX.slice(1)}${action}`, upstreamBaseUrl);
   const headers = { "content-type": "application/json" };
   if (request.headers.authorization) {
@@ -83,9 +96,14 @@ async function proxyToUpstream(request, response, upstreamBaseUrl, action, body,
     response.end(Buffer.from(responseBody));
   } catch (error) {
     const timedOut = error.name === "TimeoutError";
+    const cause = error.cause;
     console.error("Upstream API request failed", {
+      upstreamHost: upstreamUrl.host,
+      proxy: proxyEndpoint || "direct",
       name: error.name,
-      code: error.cause && error.cause.code || error.code
+      code: cause && cause.code || error.code || null,
+      causeName: cause && cause.name || null,
+      message: diagnosticMessage(cause || error)
     });
     jsonResponse(response, timedOut ? 504 : 502, {
       error: timedOut ? "Upstream API timed out" : "Unable to reach upstream API"
@@ -99,13 +117,14 @@ function createServer(options = {}) {
   const configuredUpstream = options.upstreamBaseUrl || process.env.UPSTREAM_API_BASE_URL;
   const upstreamBaseUrl = configuredUpstream ? new URL(configuredUpstream) : null;
   const configuredProxy = options.upstreamProxyUrl || process.env.UPSTREAM_PROXY_URL;
+  let upstreamProxyUrl;
   let upstreamDispatcher;
   if (configuredProxy) {
-    const proxyUrl = new URL(configuredProxy);
-    if (proxyUrl.protocol !== "http:" && proxyUrl.protocol !== "https:") {
+    upstreamProxyUrl = new URL(configuredProxy);
+    if (upstreamProxyUrl.protocol !== "http:" && upstreamProxyUrl.protocol !== "https:") {
       throw new Error("UPSTREAM_PROXY_URL must use http:// or https://");
     }
-    upstreamDispatcher = new ProxyAgent(proxyUrl);
+    upstreamDispatcher = new ProxyAgent(upstreamProxyUrl);
   }
   if (upstreamBaseUrl && !upstreamBaseUrl.pathname.endsWith("/")) {
     upstreamBaseUrl.pathname += "/";
@@ -172,7 +191,8 @@ function createServer(options = {}) {
           upstreamBaseUrl,
           facadeAction,
           body,
-          upstreamDispatcher
+          upstreamDispatcher,
+          upstreamProxyUrl && upstreamProxyUrl.origin
         );
         return;
       }
@@ -357,9 +377,17 @@ if (require.main === module) {
     createServer().listen(port, host, () => {
       if (process.env.UPSTREAM_API_BASE_URL) {
         console.log(`API facade listening at http://${host}:${port}`);
-        console.log(process.env.UPSTREAM_PROXY_URL
-          ? "Using the configured outbound HTTP proxy."
-          : "Connecting to the configured provider directly.");
+        console.log(`Upstream host: ${new URL(process.env.UPSTREAM_API_BASE_URL).host}`);
+        if (process.env.UPSTREAM_PROXY_URL) {
+          const proxyUrl = new URL(process.env.UPSTREAM_PROXY_URL);
+          const credentialsConfigured = Boolean(proxyUrl.username || proxyUrl.password);
+          console.log(
+            `Outbound HTTP proxy: ${proxyUrl.origin} ` +
+            `(credentials: ${credentialsConfigured ? "configured" : "not configured"}).`
+          );
+        } else {
+          console.log("Connecting to the configured provider directly.");
+        }
       } else {
         console.log(`Local mock backend listening at http://${host}:${port}`);
         console.log("This service does not connect to iChancy and uses TEST currency only.");

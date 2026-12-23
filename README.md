@@ -43,5 +43,10 @@ and avoid logging or exposing those credentials.
 
 Provider response status and body are returned to the caller. A connection
 failure returns `502`; an upstream timeout returns `504`.
+At startup, logs show the upstream host and the configured proxy origin, plus
+whether proxy credentials are present; credential values are never logged.
+Failed upstream requests log the destination, proxy origin, and sanitized
+network error details. These startup messages report configuration only; an
+actual API request is needed to verify that the proxy can connect.
 
 Run tests with `npm.cmd test` on Windows.

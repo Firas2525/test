@@ -278,7 +278,10 @@ test("proxy connection failures return 502 without reaching the provider", async
   });
   await new Promise(resolve => facade.listen(0, "127.0.0.1", resolve));
 
+  const loggedErrors = [];
+  const originalConsoleError = console.error;
   try {
+    console.error = (...args) => loggedErrors.push(args);
     const response = await fetch(`http://127.0.0.1:${facade.address().port}/api/auth/sign-in`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -290,7 +293,13 @@ test("proxy connection failures return 502 without reaching the provider", async
     });
     assert.equal(proxyConnections, 1);
     assert.equal(upstreamRequests, 0);
+    assert.equal(loggedErrors.length, 1);
+    assert.equal(loggedErrors[0][0], "Upstream API request failed");
+    assert.equal(loggedErrors[0][1].proxy, `http://127.0.0.1:${proxy.address().port}`);
+    assert.equal(loggedErrors[0][1].upstreamHost, `127.0.0.1:${upstream.address().port}`);
+    assert.ok(!JSON.stringify(loggedErrors[0][1]).includes("wrong-password"));
   } finally {
+    console.error = originalConsoleError;
     await new Promise((resolve, reject) => {
       facade.close(error => error ? reject(error) : resolve());
     });
