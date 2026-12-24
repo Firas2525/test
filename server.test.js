@@ -4,7 +4,7 @@ const { after, before, test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const net = require("node:net");
-const { createServer } = require("./server");
+const { createServer, verifyProxyEgress } = require("./server");
 
 let server;
 let baseUrl;
@@ -209,16 +209,23 @@ test("configured HTTP proxy carries provider requests", async () => {
   let facade;
   const previousUpstreamBaseUrl = process.env.UPSTREAM_API_BASE_URL;
   const previousProxyUrl = process.env.UPSTREAM_PROXY_URL;
+  const previousCanadaProxyUrl = process.env.CANADA_PROXY_URL;
   try {
     process.env.UPSTREAM_API_BASE_URL = `http://127.0.0.1:${upstream.address().port}/`;
-    process.env.UPSTREAM_PROXY_URL =
+    process.env.CANADA_PROXY_URL =
       `http://test-user:test%3Ap%40ss@127.0.0.1:${proxy.address().port}`;
+    process.env.UPSTREAM_PROXY_URL = "http://127.0.0.1:1";
     facade = createServer();
   } finally {
     if (previousUpstreamBaseUrl === undefined) {
       delete process.env.UPSTREAM_API_BASE_URL;
     } else {
       process.env.UPSTREAM_API_BASE_URL = previousUpstreamBaseUrl;
+    }
+    if (previousCanadaProxyUrl === undefined) {
+      delete process.env.CANADA_PROXY_URL;
+    } else {
+      process.env.CANADA_PROXY_URL = previousCanadaProxyUrl;
     }
     if (previousProxyUrl === undefined) {
       delete process.env.UPSTREAM_PROXY_URL;
@@ -234,6 +241,7 @@ test("configured HTTP proxy carries provider requests", async () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ player: { login: "proxied-player" } })
     });
+
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { routed: true });
     assert.deepEqual(upstreamRequest, {
@@ -252,6 +260,32 @@ test("configured HTTP proxy carries provider requests", async () => {
     await Promise.all([proxy, upstream].map(instance => new Promise((resolve, reject) => {
       instance.close(error => error ? reject(error) : resolve());
     })));
+  }
+});
+
+test("proxy egress check uses the configured dispatcher and validates the returned IP", async () => {
+  const dispatcher = {};
+  const calls = [];
+  const originalConsoleLog = console.log;
+  let logged;
+  console.log = (...args) => { logged = args; };
+
+  try {
+    const ip = await verifyProxyEgress(dispatcher, async (url, options) => {
+      calls.push({ url, options });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => "203.0.113.25\n"
+      };
+    });
+
+    assert.equal(ip, "203.0.113.25");
+    assert.equal(calls[0].url, "https://api.ipify.org");
+    assert.equal(calls[0].options.dispatcher, dispatcher);
+    assert.deepEqual(logged, ["Outbound proxy egress IP:", "203.0.113.25"]);
+  } finally {
+    console.log = originalConsoleLog;
   }
 });
 

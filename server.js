@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const { randomBytes, randomUUID } = require("node:crypto");
+const { isIP } = require("node:net");
 const { ProxyAgent, fetch } = require("undici");
 
 const API_PREFIX = "/global/api/UserApi/";
@@ -10,6 +11,7 @@ const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3001;
 const TEST_CURRENCY = "TEST";
 const UPSTREAM_TIMEOUT_MS = 15000;
+const PROXY_EGRESS_CHECK_URL = "https://api.ipify.org";
 const API_ROUTES = new Map([
   ["/api/auth/sign-in", "signIn"],
   ["/api/auth/refresh", "refreshToken"],
@@ -122,12 +124,33 @@ async function proxyToUpstream(
   }
 }
 
+async function verifyProxyEgress(dispatcher, fetchImplementation = fetch) {
+  if (!dispatcher) {
+    throw new Error("Cannot verify proxy egress without a configured proxy");
+  }
+
+  const response = await fetchImplementation(PROXY_EGRESS_CHECK_URL, {
+    dispatcher,
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+  });
+  const ip = (await response.text()).trim();
+  if (!response.ok || !isIP(ip)) {
+    throw new Error(`Proxy egress check returned an invalid response (HTTP ${response.status})`);
+  }
+
+  console.log("Outbound proxy egress IP:", ip);
+  return ip;
+}
+
 function createServer(options = {}) {
   const username = options.username || process.env.TEST_AGENT_USERNAME || "test-agent";
   const password = options.password || process.env.TEST_AGENT_PASSWORD || "local-test-password";
   const configuredUpstream = options.upstreamBaseUrl || process.env.UPSTREAM_API_BASE_URL;
   const upstreamBaseUrl = configuredUpstream ? new URL(configuredUpstream) : null;
-  const configuredProxy = options.upstreamProxyUrl || process.env.UPSTREAM_PROXY_URL;
+  const configuredProxy = options.upstreamProxyUrl ||
+    options.canadaProxyUrl ||
+    process.env.CANADA_PROXY_URL ||
+    process.env.UPSTREAM_PROXY_URL;
   let upstreamProxyUrl;
   let upstreamDispatcher;
   if (configuredProxy) {
@@ -374,6 +397,18 @@ function createServer(options = {}) {
     });
   }
 
+  if (require.main === module && process.env.CANADA_PROXY_VERIFY_EGRESS === "true") {
+    server.on("listening", () => {
+      verifyProxyEgress(upstreamDispatcher).catch(error => {
+        console.error("Proxy egress verification failed", {
+          name: error.name,
+          code: error.cause && error.cause.code || error.code || null,
+          message: diagnosticMessage(error.cause || error)
+        });
+      });
+    });
+  }
+
   return server;
 }
 
@@ -389,13 +424,17 @@ if (require.main === module) {
       if (process.env.UPSTREAM_API_BASE_URL) {
         console.log(`API facade listening at http://${host}:${port}`);
         console.log(`Upstream host: ${new URL(process.env.UPSTREAM_API_BASE_URL).host}`);
-        if (process.env.UPSTREAM_PROXY_URL) {
-          const proxyUrl = new URL(process.env.UPSTREAM_PROXY_URL);
+        const configuredProxy = process.env.CANADA_PROXY_URL || process.env.UPSTREAM_PROXY_URL;
+        if (configuredProxy) {
+          const proxyUrl = new URL(configuredProxy);
           const credentialsConfigured = Boolean(proxyUrl.username || proxyUrl.password);
           console.log(
-            `Outbound HTTP proxy: ${proxyUrl.origin} ` +
+            `Outbound proxy: ${proxyUrl.origin} ` +
             `(credentials: ${credentialsConfigured ? "configured" : "not configured"}).`
           );
+          if (process.env.CANADA_PROXY_VERIFY_EGRESS === "true") {
+            console.log("Proxy egress IP verification is enabled.");
+          }
         } else {
           console.log("Connecting to the configured provider directly.");
         }
@@ -407,4 +446,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createServer };
+module.exports = { createServer, verifyProxyEgress };
